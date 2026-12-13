@@ -1,4 +1,3 @@
-import logo from '../../../public/logo.png';
 
 interface BrandLogoProps {
   compact?: boolean;
@@ -7,7 +6,7 @@ interface BrandLogoProps {
 export function BrandLogo({ compact = false }: BrandLogoProps) {
   return (
     <span className={`hpop-brand-lockup ${compact ? 'compact' : ''}`}>
-      <img src={logo} alt="H-POP — logo ofisyèl" />
+      <img src="/logo.png" alt="H-POP — logo ofisyèl" />
       {!compact && (
         <span className="hpop-brand-title">
           HAITIAN POP

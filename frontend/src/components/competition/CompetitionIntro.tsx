@@ -1,6 +1,6 @@
 import { ArrowUpRight, Mic2, Sparkles, Star, Users } from 'lucide-react';
 import { competition } from '../../data/competition';
-import officialLogo  from '../../../public/logo.png';
+
 import type { Page } from '../../types';
 
 interface Props {
@@ -39,7 +39,7 @@ export function CompetitionIntro({ onNavigate }: Props) {
         </div>
         <div className="competition-art" aria-label="H-POP Talent Competition">
           <div className="competition-orb" />
-          <img className="competition-official-logo" src={officialLogo} alt="Logo H-POP ofisyèl ak kouwòn ak kat Ayiti" />
+          <img className="competition-official-logo" src="/logo.png" alt="Logo H-POP ofisyèl ak kouwòn ak kat Ayiti" />
           <div className="competition-mic"><Mic2 size={126} strokeWidth={1.1} /></div>
           <div className="competition-art-caption">THE NEXT <strong>GENERATION</strong><span>OF HAITIAN STARS</span></div>
           <div className="competition-stamp"><Star size={24} fill="currentColor" /><strong>50</strong><span>PLAS NAN<br />PWOGRAM NAN</span></div>
