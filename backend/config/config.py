@@ -1,0 +1,20 @@
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        str_strip_whitespace=True,
+        extra="forbid",
+        frozen=True,
+    )
+
+    supabase_url: str
+    supabase_key: str
+    database_url: str | None = None
+    database_schema: str = "hpop"
+
+
+settings = Settings()
