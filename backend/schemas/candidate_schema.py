@@ -19,3 +19,21 @@ class CandidateResponse(CandidateCreate):
     created_at : datetime
     model_config = ConfigDict(from_attributes=True)
     
+class CandidateUpdate(BaseModel):
+
+    full_name: str | None = Field(
+        default=None,
+        min_length=2,
+        max_length=150
+    )
+    gender: str | None = None
+    city_commune: str | None = Field(
+        default=None,
+        min_length=2,
+        max_length=100
+    )
+    talent_category: TalentCategory | None = None
+    height_cm: int | None = None
+    weight_kg: float | None = None
+    talent_description: str | None = None
+    

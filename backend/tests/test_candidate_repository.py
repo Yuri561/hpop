@@ -17,6 +17,11 @@
 # Run all repository tests:
 # python -m unittest tests.test_candidate_repository -v
 
+# Update candidate
+# python -m unittest tests.test_candidate_repository.TestUpdateCandidate -v
+
+# Delete Candidate
+# python -m unittest tests.test_candidate_repository.TestDeleteCandidate -v
 # ==========================================================
 # IMPORTS
 # ==========================================================
@@ -26,7 +31,7 @@ from uuid import UUID, uuid4
 
 from database.database import get_supabase
 from repositories.candidate_repository import CandidateRepository
-from schemas.candidate_schema import CandidateCreate
+from schemas.candidate_schema import CandidateCreate, CandidateUpdate
 
 
 # ==========================================================
@@ -159,7 +164,63 @@ class TestGetCandidate(CandidateRepositoryTestCase):
 
         print("\nNonexistent candidate handled correctly!")
 
+# ==========================================================
+# update candidate 
+# ==========================================================
+class TestUpdateCandidate(CandidateRepositoryTestCase):
 
+    def test_update_candidate(self):
+
+        candidate_id = UUID(
+            "fab7068e-e679-41a4-8e70-6d36ff4e2223"
+        )
+
+        updated_candidate = CandidateUpdate(
+            city_commune="Jacmel",
+            full_name="testingY1"
+        )
+
+        result = self.repository.update_candidate(
+            candidate_id,
+            updated_candidate
+        )
+
+        self.assertIsNotNone(result)
+        self.assertEqual(result["city_commune"], "Jacmel")
+        self.assertEqual(result["full_name"], "testingY1")
+
+        print("\nCandidate successfully updated!")
+        print(result)
+
+
+# ==========================================================
+# TEST DELETE CANDIDATE
+# ==========================================================
+
+class TestDeleteCandidate(CandidateRepositoryTestCase):
+
+    def test_delete_candidate(self):
+        # ARRANGE
+        candidate = CandidateCreate(
+            full_name="Temporary Delete Candidate",
+            age=19,
+            city_commune="Saint-Marc",
+            talent_category="Rap",
+            talent_description="Testing candidate deletion"
+        )
+        result = self.repository.create_candidate(candidate)
+        candidate_id = UUID(result["id"])
+        # ACT
+        deleted = self.repository.delete_candidate(candidate_id)
+        # ASSERT
+        self.assertTrue(deleted)
+        retrieved_candidate = self.repository.get_candidate_by_id(
+            candidate_id
+        )
+        self.assertIsNone(retrieved_candidate)
+
+        print("\nCandidate successfully deleted!")
+        print(f"Deleted candidate ID: {candidate_id}")
 # ==========================================================
 # TEST EXECUTION
 # ==========================================================

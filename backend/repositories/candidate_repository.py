@@ -1,7 +1,8 @@
 from uuid import UUID
 
 from supabase import Client
-from schemas.candidate_schema import CandidateCreate
+import supabase
+from schemas.candidate_schema import CandidateCreate, CandidateUpdate
 
 class CandidateRepository:
     def __init__(self, db: Client):
@@ -40,3 +41,28 @@ class CandidateRepository:
         )
         
         return response.data
+    
+    
+    def update_candidate(self, candidate_id: UUID, candidate_update: CandidateUpdate) -> dict | None:
+        update_data = candidate_update.model_dump(mode="json", exclude_unset=True
+)
+        response = (
+            self.db.table(self.table_name)
+            .update(update_data)
+            .eq("id", str(candidate_id))
+            .execute()
+            
+        )
+        results = response.data
+        if not results:
+            return None
+        return results[0]
+    
+    def delete_candidate(self, candidate_id: UUID) -> bool:
+        response = (
+            self.db.table(self.table_name)
+            .delete().eq("id", str(candidate_id))
+            .execute()
+        )
+        return bool(response.data)
+    
