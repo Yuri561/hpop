@@ -8,6 +8,7 @@ from database.session import get_db
 from dependencies.media_dependencies import get_application_repository
 from providers.haitipay_provider import HaitiPayProvider
 from providers.moncash_provider import MonCashProvider
+from providers.natcash_provider import NatCashProvider
 from providers.provider_registry import PaymentProviderRegistry
 from repositories.application_repository import ApplicationRepository
 from repositories.job_repository import BackgroundJobRepository, WebhookEventRepository
@@ -39,6 +40,7 @@ def _cached_provider_registry() -> PaymentProviderRegistry:
         ),
         webhook_secret=settings.haitipay_webhook_secret,
     )
+    registry.register(NatCashProvider())
     return registry
 
 

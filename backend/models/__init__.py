@@ -4,6 +4,7 @@ from models.background_job import BackgroundJob
 from models.candidate import Candidate
 from models.candidate_media import CandidateMedia
 from models.payment import Payment
+from models.payment_proof import PaymentProof
 from models.webhook_event import WebhookEvent
 
 __all__ = [
@@ -13,5 +14,6 @@ __all__ = [
     "Candidate",
     "CandidateMedia",
     "Payment",
+    "PaymentProof",
     "WebhookEvent",
 ]

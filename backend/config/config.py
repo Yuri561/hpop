@@ -41,5 +41,10 @@ class Settings(BaseSettings):
     haitipay_webhook_secret: str | None = None
     haitipay_timeout_seconds: float = 15.0
 
+    # Manual / NatCash receipt proof storage (private bucket, staff-only viewing).
+    payment_receipt_bucket_name: str = "hpop-payment-proofs-private"
+    payment_receipt_max_bytes: int = 8 * 1024 * 1024
+    payment_receipt_signed_url_ttl_seconds: int = 120
+
 
 settings = Settings()

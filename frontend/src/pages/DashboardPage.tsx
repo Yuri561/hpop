@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
-import { ArrowRight, Bell, LayoutDashboard, LockKeyhole, LogOut, RefreshCw, ShieldCheck } from 'lucide-react';
+import { ArrowRight, Bell, CheckCircle2, LayoutDashboard, LockKeyhole, LogOut, ReceiptText, RefreshCw, ShieldCheck, XCircle } from 'lucide-react';
 import { BrandLogo } from '../components/brand/BrandLogo';
 import { DashboardStats } from '../components/dashboard/DashboardStats';
 import { ReviewWorkflow } from '../components/dashboard/ReviewWorkflow';
@@ -9,16 +9,20 @@ import {
   getAccessToken,
   isApiConfigured,
   listCandidates,
+  listPaymentProofReviewQueue,
   setAccessToken,
+  verifyPaymentProof,
 } from '../services/api';
-import type { CandidateRecord } from '../services/api';
+import type { CandidateRecord, PaymentProofStaffRecord } from '../services/api';
 import type { Page } from '../types';
 
 export function DashboardPage({ onNavigate }: { onNavigate: (page: Page) => void }) {
-  const [tab, setTab] = useState<'overview' | 'workflow'>('overview');
+  const [tab, setTab] = useState<'overview' | 'receipts' | 'workflow'>('overview');
   const [tokenInput, setTokenInput] = useState('');
   const [authenticated, setAuthenticated] = useState(() => Boolean(getAccessToken()));
   const [candidates, setCandidates] = useState<CandidateRecord[] | null>(null);
+  const [receipts, setReceipts] = useState<PaymentProofStaffRecord[] | null>(null);
+  const [rejectReasons, setRejectReasons] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(false);
   const [apiError, setApiError] = useState('');
 
@@ -37,11 +41,47 @@ export function DashboardPage({ onNavigate }: { onNavigate: (page: Page) => void
     }
   }, []);
 
+  const loadReceipts = useCallback(async () => {
+    if (!isApiConfigured || !getAccessToken()) return;
+    setLoading(true);
+    setApiError('');
+    try {
+      const data = await listPaymentProofReviewQueue('pending_review');
+      setReceipts(data.items);
+    } catch (err) {
+      setApiError(err instanceof Error ? err.message : 'Unable to load payment receipts.');
+      setReceipts(null);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  async function handleReviewDecision(
+    proof: PaymentProofStaffRecord,
+    decision: 'approve' | 'reject',
+  ) {
+    const reason = (rejectReasons[proof.id] ?? '').trim();
+    if (decision === 'reject' && reason.length < 3) {
+      setApiError('Antre yon rezon (omwen 3 karaktè) pou rejte resi a.');
+      return;
+    }
+    setApiError('');
+    try {
+      await verifyPaymentProof(proof.payment_id, proof.id, decision, reason || undefined);
+      await loadReceipts();
+    } catch (err) {
+      setApiError(err instanceof Error ? err.message : 'Unable to verify payment receipt.');
+    }
+  }
+
   useEffect(() => {
     if (isApiConfigured && authenticated) {
       void loadCandidates();
+      if (tab === 'receipts') {
+        void loadReceipts();
+      }
     }
-  }, [authenticated, loadCandidates]);
+  }, [authenticated, loadCandidates, loadReceipts, tab]);
 
   function handleSignIn(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -55,6 +95,7 @@ export function DashboardPage({ onNavigate }: { onNavigate: (page: Page) => void
     clearAccessToken();
     setAuthenticated(false);
     setCandidates(null);
+    setReceipts(null);
     setApiError('');
   }
 
@@ -121,9 +162,50 @@ export function DashboardPage({ onNavigate }: { onNavigate: (page: Page) => void
             <article className="dashboard-panel">
               <div className="dashboard-tabs" role="group" aria-label="Seksyon dashboard">
                 <button className={tab === 'overview' ? 'active' : ''} onClick={() => setTab('overview')}><LayoutDashboard size={17}/> Apèsi</button>
+                <button className={tab === 'receipts' ? 'active' : ''} onClick={() => setTab('receipts')}><ReceiptText size={17}/> Resi peman</button>
                 <button className={tab === 'workflow' ? 'active' : ''} onClick={() => setTab('workflow')}><ShieldCheck size={17}/> Pwosesis revizyon</button>
               </div>
-              {tab === 'overview' ? (
+              {tab === 'receipts' ? (
+                receipts && receipts.length > 0 ? (
+                  <div style={{ display: 'grid', gap: '1rem' }}>
+                    {receipts.map((proof) => (
+                      <div key={proof.id} style={{ border: '1px solid rgba(255,255,255,0.12)', borderRadius: '12px', padding: '1rem' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.5rem' }}>
+                          <strong>{proof.provider.toUpperCase()} · {proof.transaction_reference}</strong>
+                          <span className="status-chip">{proof.status}</span>
+                        </div>
+                        {proof.signed_url && (
+                          <div style={{ margin: '0.75rem 0' }}>
+                            <a href={proof.signed_url} target="_blank" rel="noreferrer">
+                              <img src={proof.signed_url} alt={`Receipt ${proof.transaction_reference}`} style={{ maxWidth: '100%', maxHeight: '220px', borderRadius: '8px' }} />
+                            </a>
+                          </div>
+                        )}
+                        <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
+                          <input
+                            type="text"
+                            value={rejectReasons[proof.id] ?? ''}
+                            onChange={(event) => setRejectReasons((cur) => ({ ...cur, [proof.id]: event.target.value }))}
+                            placeholder="Rezon si w ap rejte resi a"
+                            style={{ flex: '1 1 200px' }}
+                          />
+                          <button className="button button-primary" type="button" onClick={() => void handleReviewDecision(proof, 'approve')}>
+                            <CheckCircle2 size={16} /> Apwouve
+                          </button>
+                          <button className="button button-back" type="button" onClick={() => void handleReviewDecision(proof, 'reject')}>
+                            <XCircle size={16} /> Rejte
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="dashboard-empty"><ReceiptText size={35}/>
+                    <h3>{isLive ? 'Poko gen resi pou verifye' : 'Konekte ak yon kont staff'}</h3>
+                    <p>Resi peman NatCash yo vizib pou ekip staff ki otorize sèlman atravè lyen prive kout dire.</p>
+                  </div>
+                )
+              ) : tab === 'overview' ? (
                 candidates && candidates.length > 0 ? (
                   <div style={{ overflowX: 'auto' }}>
                     <table style={{ width: '100%', borderCollapse: 'collapse' }}>

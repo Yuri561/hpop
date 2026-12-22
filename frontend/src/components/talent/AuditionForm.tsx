@@ -20,8 +20,10 @@ import {
   getAccessToken,
   initializePayment,
   isApiConfigured,
+  submitPaymentProof,
   uploadApplicationMedia,
 } from '../../services/api';
+import type { PaymentProofCandidateCard } from '../../services/api';
 import type { TalentCategory } from '../../types';
 
 type Candidate = {
@@ -86,6 +88,7 @@ export function AuditionForm() {
   const [applicationId, setApplicationId] = useState('');
   const [createdCandidateId, setCreatedCandidateId] = useState<string | null>(null);
   const [paymentRedirectUrl, setPaymentRedirectUrl] = useState<string | null>(null);
+  const [receiptCard, setReceiptCard] = useState<PaymentProofCandidateCard | null>(null);
   const [completed, setCompleted] = useState(false);
 
   const apiLive = isApiConfigured && Boolean(getAccessToken());
@@ -221,6 +224,22 @@ export function AuditionForm() {
           const payment = await initializePayment(applicationId.trim(), candidate.paymentMethod);
           setPaymentRedirectUrl(payment.redirect_url);
         }
+
+        if (step === 3 && applicationId.trim() && candidate.paymentMethod === 'natcash') {
+          if (!candidate.transactionReference.trim() || !receipt) {
+            setError('Antre referans tranzaksyon NatCash la epi ajoute screenshot prèv peman an.');
+            setSubmitting(false);
+            return;
+          }
+          const payment = await initializePayment(applicationId.trim(), 'natcash');
+          const card = await submitPaymentProof(
+            applicationId.trim(),
+            payment.id,
+            candidate.transactionReference.trim(),
+            receipt,
+          );
+          setReceiptCard(card);
+        }
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Unable to reach backend API.');
         setSubmitting(false);
@@ -245,6 +264,7 @@ export function AuditionForm() {
     setStep(0);
     setCreatedCandidateId(null);
     setPaymentRedirectUrl(null);
+    setReceiptCard(null);
     setCompleted(false);
     setError('');
   }
@@ -428,8 +448,32 @@ export function AuditionForm() {
                   <option value="">Chwazi yon metòd</option>
                   <option value="moncash">MonCash</option>
                   <option value="lajancash">LajanCash (HaitiPay)</option>
+                  <option value="natcash">NatCash (prèv resi)</option>
                 </select>
               </label>
+              {candidate.paymentMethod === 'natcash' && (
+                <>
+                  <label>Referans tranzaksyon *
+                    <input value={candidate.transactionReference} onChange={(event) => setValue('transactionReference', event.target.value)} placeholder="Kòd tranzaksyon NatCash"/>
+                  </label>
+                  <label className="upload-zone full-field receipt-upload">
+                    <ImageIcon size={28}/>
+                    <strong>{receipt ? receipt.name : 'Screenshot prèv peman *'}</strong>
+                    <small>JPG, PNG, WEBP • 8 MB max • ekip verifikasyon an sèlman ap wè imaj la</small>
+                    <input type="file" accept="image/jpeg,image/png,image/webp" onChange={(event) => selectFile(event, 'receipt')}/>
+                    <span><UploadCloud size={16}/> Chwazi screenshot</span>
+                  </label>
+                </>
+              )}
+              {receiptCard && (
+                <div className="notice full-field">
+                  <ShieldCheck size={20}/>
+                  <span>
+                    Resi soumèt: <strong>{receiptCard.masked_reference}</strong> • Estati: <strong>{receiptCard.status}</strong>
+                    {receiptCard.rejection_reason ? ` • Rezon: ${receiptCard.rejection_reason}` : ''}
+                  </span>
+                </div>
+              )}
               {paymentRedirectUrl && (
                 <div className="notice full-field">
                   <ShieldCheck size={20}/>
