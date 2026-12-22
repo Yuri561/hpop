@@ -3,7 +3,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from config.config import settings
-from routers import candidates_routes, media
+from routers import candidates_routes, media, payments
 from start.env_guards import validate_startup_settings
 from start.observability import RequestIDMiddleware
 
@@ -53,10 +53,10 @@ def health_check():
 
 app.include_router(candidates_routes.router)
 app.include_router(media.router)
+app.include_router(payments.router)
 
 # ==========================================================
 # ROUTERS - TO BE IMPLEMENTED
 # ==========================================================
 
-# app.include_router(payments.router)
 # app.include_router(auth.router)

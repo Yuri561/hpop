@@ -4,6 +4,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from models.application import Application
+from models.candidate import Candidate
 
 
 class ApplicationRepository:
@@ -22,3 +23,11 @@ class ApplicationRepository:
             Application.owner_id == owner_id,
         )
         return self.db.execute(stmt).scalar_one_or_none() is not None
+
+    def get_candidate_age(self, application_id: UUID) -> int | None:
+        stmt = (
+            select(Candidate.age)
+            .join(Application, Application.candidate_id == Candidate.id)
+            .where(Application.id == application_id)
+        )
+        return self.db.execute(stmt).scalar_one_or_none()
