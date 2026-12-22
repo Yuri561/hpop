@@ -12,9 +12,11 @@ from enums.payment_enums import (
     PaymentProviderName,
     PaymentStatus,
 )
-from providers.payment_provider import PaymentProviderProtocol
+from providers.payment_provider import PaymentProviderError, PaymentProviderProtocol
 from providers.provider_registry import PaymentProviderRegistry
+from providers.queue_provider import JobKind
 from repositories.application_repository import ApplicationRepository
+from repositories.job_repository import BackgroundJobRepository, WebhookEventRepository
 from repositories.payment_repository import PaymentRepository
 from schemas.payment_schema import (
     PaymentCreateRequest,
@@ -60,6 +62,21 @@ def compute_registration_fee_htg(
     raise PaymentValidationError(f"Candidate age {age} is outside the eligible range (12–25).")
 
 
+def _parse_timestamp_epoch(raw: str) -> float | None:
+    cleaned = raw.strip()
+    try:
+        return float(int(cleaned))
+    except ValueError:
+        pass
+    try:
+        dt = datetime.fromisoformat(cleaned.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.timestamp()
+
+
 def verify_webhook_signature(
     raw_body: bytes,
     signature: str | None,
@@ -71,20 +88,20 @@ def verify_webhook_signature(
 ) -> bool:
     """Verify HMAC-SHA256 webhook signature and timestamp within replay window.
 
-    Expected signature input: ``f"{timestamp}.".encode("utf-8") + raw_body``.
+    Accepts Unix epoch seconds or ISO-8601 UTC timestamps. Expected signature
+    input: ``f"{timestamp_header.strip()}.".encode("utf-8") + raw_body``.
     """
     if not signature or not timestamp_header:
         return False
-    try:
-        timestamp = int(timestamp_header.strip())
-    except ValueError:
+    parsed_ts = _parse_timestamp_epoch(timestamp_header)
+    if parsed_ts is None:
         return False
 
     current_time = time.time() if now_epoch is None else now_epoch
-    if abs(current_time - timestamp) > replay_window_seconds:
+    if abs(current_time - parsed_ts) > replay_window_seconds:
         return False
 
-    signed_payload = f"{timestamp}.".encode("utf-8") + raw_body
+    signed_payload = f"{timestamp_header.strip()}.".encode("utf-8") + raw_body
     expected = hmac.new(secret.encode("utf-8"), signed_payload, hashlib.sha256).hexdigest()
     cleaned = signature.strip().removeprefix("sha256=")
     return hmac.compare_digest(expected, cleaned)
@@ -104,6 +121,8 @@ class PaymentService:
         fee_adult_htg: int = 500,
         webhook_secret: str | None = None,
         webhook_replay_window_seconds: int = 300,
+        webhook_event_repository: WebhookEventRepository | None = None,
+        job_repository: BackgroundJobRepository | None = None,
     ):
         self.repository = repository
         self.application_repository = application_repository
@@ -120,6 +139,32 @@ class PaymentService:
         self.fee_adult_htg = fee_adult_htg
         self.webhook_secret = webhook_secret
         self.webhook_replay_window_seconds = webhook_replay_window_seconds
+        self.webhook_event_repository = webhook_event_repository
+        self.job_repository = job_repository
+
+    def _enqueue_reconciliation(
+        self,
+        *,
+        order_id: str | None,
+        provider: PaymentProviderName,
+        transaction_id: str | None = None,
+    ) -> None:
+        if self.job_repository is None or not order_id:
+            return
+        payload: dict[str, str] = {"order_id": order_id, "provider": provider.value}
+        if transaction_id:
+            payload["transaction_id"] = transaction_id
+        try:
+            self.job_repository.enqueue(
+                kind=JobKind.RECONCILE_PAYMENT,
+                payload=payload,
+            )
+        except Exception:
+            logger.exception(
+                "payment_reconcile_enqueue_failed order_id=%s provider=%s",
+                order_id,
+                provider.value,
+            )
 
     def _resolve_provider(self, provider_name: PaymentProviderName) -> PaymentProviderProtocol:
         return self.provider_registry.get_adapter(provider_name)
@@ -244,6 +289,19 @@ class PaymentService:
         ):
             raise PaymentSignatureError("Invalid webhook signature or expired timestamp.")
 
+        if self.webhook_event_repository is not None and raw_body:
+            ts_part = (timestamp_header or "").strip()
+            event_key = hashlib.sha256(
+                f"{payload.provider.value}:{ts_part}:".encode("utf-8") + raw_body
+            ).hexdigest()
+            claimed = self.webhook_event_repository.claim_event(
+                event_key=event_key,
+                provider=payload.provider.value,
+                ttl_seconds=self.webhook_replay_window_seconds,
+            )
+            if not claimed:
+                raise PaymentSignatureError("Duplicate webhook event replay rejected.")
+
         record = None
         if payload.order_id:
             record = self.repository.get_by_order_id(payload.order_id)
@@ -253,11 +311,19 @@ class PaymentService:
             )
 
         # Always query the provider authoritatively — never trust webhook body status alone.
-        if payload.transaction_id:
-            verification = adapter.retrieve_by_transaction_id(payload.transaction_id)
-        else:
-            assert payload.order_id is not None
-            verification = adapter.retrieve_by_order_id(payload.order_id)
+        try:
+            if payload.transaction_id:
+                verification = adapter.retrieve_by_transaction_id(payload.transaction_id)
+            else:
+                assert payload.order_id is not None
+                verification = adapter.retrieve_by_order_id(payload.order_id)
+        except PaymentProviderError:
+            self._enqueue_reconciliation(
+                order_id=record.order_id if record is not None else payload.order_id,
+                provider=payload.provider,
+                transaction_id=payload.transaction_id,
+            )
+            raise
 
         if record is None and verification.order_id:
             record = self.repository.get_by_order_id(verification.order_id)
@@ -308,7 +374,13 @@ class PaymentService:
                 paid_at=paid_at,
             )
         except IntegrityError as exc:
-            # Handle race condition on unique (provider, provider_reference).
+            # Handle concurrent replay racing on unique (provider, provider_reference).
+            refreshed = self.repository.get_by_order_id(record.order_id)
+            if refreshed is not None and PaymentStatus(refreshed.status) in {
+                PaymentStatus.PAID,
+                PaymentStatus.REFUNDED,
+            }:
+                return PaymentResponse.model_validate(refreshed)
             logger.warning(
                 "payment_status_integrity_conflict payment_id=%s order_id=%s provider=%s",
                 record.id,

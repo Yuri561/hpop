@@ -22,7 +22,9 @@ from schemas.media_schema import MediaListResponse, MediaRecordResponse
 from services.media_service import (
     MediaNotFoundError,
     MediaPayloadTooLargeError,
+    MediaPersistenceError,
     MediaService,
+    MediaStorageError,
     MediaUnsupportedTypeError,
     MediaValidationError,
 )
@@ -43,6 +45,8 @@ router = APIRouter(
         413: {"description": "Uploaded file exceeds size limit for media kind"},
         415: {"description": "Unsupported or mismatched file format"},
         422: {"description": "Invalid upload request or empty file"},
+        502: {"description": "Private media storage failure"},
+        503: {"description": "Media metadata persistence failure"},
     },
 )
 async def upload_application_media(
@@ -69,6 +73,16 @@ async def upload_application_media(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=str(exc),
         ) from exc
+    except MediaStorageError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=str(exc),
+        ) from exc
+    except MediaPersistenceError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
 
 
 @router.get(
@@ -78,6 +92,7 @@ async def upload_application_media(
     responses={
         401: {"description": "Authentication required or invalid token"},
         403: {"description": "Forbidden — caller does not own this application"},
+        502: {"description": "Unable to sign media URLs"},
     },
 )
 def list_application_media(
@@ -89,7 +104,13 @@ def list_application_media(
     service: MediaService = Depends(get_media_service),
 ) -> MediaListResponse:
     response.headers["Cache-Control"] = "no-store"
-    return service.list_media(application_id, limit=limit, offset=offset)
+    try:
+        return service.list_media(application_id, limit=limit, offset=offset)
+    except MediaStorageError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=str(exc),
+        ) from exc
 
 
 @router.delete(

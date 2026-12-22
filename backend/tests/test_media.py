@@ -133,12 +133,13 @@ class FakeApplicationRepository:
 
 
 class FakeMediaStorage:
-    def __init__(self, *, fail_on_upload: bool = False):
+    def __init__(self, *, fail_on_upload: bool = False, fail_on_sign: bool = False):
         self.bucket_name = "hpop-candidate-media-private"
         self.objects: dict[str, tuple[bytes, str]] = {}
         self.deleted_keys: list[str] = []
         self.sign_calls = 0
         self.fail_on_upload = fail_on_upload
+        self.fail_on_sign = fail_on_sign
 
     def upload_file(
         self,
@@ -166,6 +167,8 @@ class FakeMediaStorage:
         *,
         expires_in: int,
     ) -> dict[str, str]:
+        if self.fail_on_sign:
+            raise RuntimeError("Simulated storage sign failure")
         self.sign_calls += 1
         return {
             key: f"https://signed.example.local/{key}?exp={expires_in}"
@@ -320,23 +323,28 @@ class MediaAPITestCase(unittest.TestCase):
 
     def test_orphan_object_cleanup_when_db_finalize_fails(self):
         self.repo.fail_on_finalize = True
-        with self.assertRaises(RuntimeError):
-            self.client.post(
-                f"/api/v1/applications/{self.application_id}/media",
-                data={"kind": "photo"},
-                files={"file": ("ok.jpg", JPEG_BYTES, "image/jpeg")},
-            )
+        response = self.client.post(
+            f"/api/v1/applications/{self.application_id}/media",
+            data={"kind": "photo"},
+            files={"file": ("ok.jpg", JPEG_BYTES, "image/jpeg")},
+        )
+        self.assertEqual(response.status_code, 503)
         self.assertEqual(len(self.storage.objects), 0)
         self.assertEqual(len(self.storage.deleted_keys), 1)
 
     def test_marks_record_deleted_when_storage_upload_fails(self):
         self.storage.fail_on_upload = True
-        with self.assertRaises(RuntimeError):
-            self.client.post(
-                f"/api/v1/applications/{self.application_id}/media",
-                data={"kind": "photo"},
-                files={"file": ("ok.jpg", JPEG_BYTES, "image/jpeg")},
-            )
+        response = self.client.post(
+            f"/api/v1/applications/{self.application_id}/media",
+            data={"kind": "photo"},
+            files={"file": ("ok.jpg", JPEG_BYTES, "image/jpeg")},
+        )
+        self.assertEqual(response.status_code, 502)
         self.assertEqual(len(self.repo.records), 1)
         record = next(iter(self.repo.records.values()))
         self.assertEqual(record.status, MediaStatus.DELETED.value)
+
+    def test_list_media_returns_502_when_signing_fails(self):
+        self.storage.fail_on_sign = True
+        response = self.client.get(f"/api/v1/applications/{self.application_id}/media")
+        self.assertEqual(response.status_code, 502)

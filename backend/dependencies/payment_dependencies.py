@@ -10,6 +10,7 @@ from providers.haitipay_provider import HaitiPayProvider
 from providers.moncash_provider import MonCashProvider
 from providers.provider_registry import PaymentProviderRegistry
 from repositories.application_repository import ApplicationRepository
+from repositories.job_repository import BackgroundJobRepository, WebhookEventRepository
 from repositories.payment_repository import PaymentRepository
 from services.payment_service import PaymentService
 
@@ -49,10 +50,20 @@ def get_payment_repository(db: Session = Depends(get_db)) -> PaymentRepository:
     return PaymentRepository(db)
 
 
+def get_webhook_event_repository(db: Session = Depends(get_db)) -> WebhookEventRepository:
+    return WebhookEventRepository(db)
+
+
+def get_payment_job_repository(db: Session = Depends(get_db)) -> BackgroundJobRepository:
+    return BackgroundJobRepository(db)
+
+
 def get_payment_service(
     repository: PaymentRepository = Depends(get_payment_repository),
     application_repository: ApplicationRepository = Depends(get_application_repository),
     provider_registry: PaymentProviderRegistry = Depends(get_payment_provider_registry),
+    webhook_event_repository: WebhookEventRepository = Depends(get_webhook_event_repository),
+    job_repository: BackgroundJobRepository = Depends(get_payment_job_repository),
 ) -> PaymentService:
     return PaymentService(
         repository=repository,
@@ -61,4 +72,6 @@ def get_payment_service(
         fee_minor_htg=settings.fee_minor_htg,
         fee_adult_htg=settings.fee_adult_htg,
         webhook_replay_window_seconds=settings.webhook_replay_window_seconds,
+        webhook_event_repository=webhook_event_repository,
+        job_repository=job_repository,
     )

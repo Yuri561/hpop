@@ -8,6 +8,8 @@ from uuid import UUID, uuid4
 from fastapi import UploadFile
 
 from enums.media_enums import MediaKind, MediaStatus
+from providers.queue_provider import JobKind
+from repositories.job_repository import BackgroundJobRepository
 from repositories.media_repository import MediaRepository
 from schemas.media_schema import (
     MediaListResponse,
@@ -41,6 +43,14 @@ class MediaUnsupportedTypeError(MediaError):
 
 class MediaValidationError(MediaError):
     """Raised for invalid/empty uploads."""
+
+
+class MediaStorageError(MediaError):
+    """Raised when private object storage upload, delete, or signing fails."""
+
+
+class MediaPersistenceError(MediaError):
+    """Raised when database persistence or finalization fails."""
 
 
 @dataclass(frozen=True)
@@ -97,12 +107,40 @@ class MediaService:
         max_photo_bytes: int,
         max_video_bytes: int,
         signed_url_ttl_seconds: int,
+        job_repository: BackgroundJobRepository | None = None,
     ):
         self.repository = repository
         self.storage = storage
         self.max_photo_bytes = max_photo_bytes
         self.max_video_bytes = max_video_bytes
         self.signed_url_ttl_seconds = signed_url_ttl_seconds
+        self.job_repository = job_repository
+
+    def _enqueue_orphan_cleanup(
+        self,
+        *,
+        application_id: UUID,
+        media_id: UUID,
+        storage_key: str,
+    ) -> None:
+        if self.job_repository is None:
+            return
+        try:
+            self.job_repository.enqueue(
+                kind=JobKind.CLEANUP_ORPHAN_MEDIA,
+                payload={
+                    "application_id": str(application_id),
+                    "media_id": str(media_id),
+                    "storage_key": storage_key,
+                },
+            )
+        except Exception:
+            logger.exception(
+                "media_orphan_enqueue_failed application_id=%s media_id=%s object_key=%s",
+                application_id,
+                media_id,
+                storage_key,
+            )
 
     def _max_bytes_for_kind(self, kind: MediaKind) -> int:
         if kind is MediaKind.PHOTO:
@@ -168,8 +206,16 @@ class MediaService:
                     staging_path,
                     content_type=detected.content_type,
                 )
-            except Exception:
-                self.repository.mark_deleted(record)
+            except Exception as exc:
+                try:
+                    self.repository.mark_deleted(record)
+                except Exception:
+                    logger.exception(
+                        "media_rollback_mark_deleted_failed application_id=%s media_id=%s object_key=%s",
+                        application_id,
+                        media_id,
+                        storage_key,
+                    )
                 logger.exception(
                     "media_upload_storage_failed application_id=%s media_id=%s object_key=%s bytes=%d",
                     application_id,
@@ -177,7 +223,7 @@ class MediaService:
                     storage_key,
                     total_bytes,
                 )
-                raise
+                raise MediaStorageError("Unable to store uploaded media right now.") from exc
 
             try:
                 record = self.repository.update_status(
@@ -186,7 +232,7 @@ class MediaService:
                     size_bytes=total_bytes,
                     sha256_checksum=checksum,
                 )
-            except Exception:
+            except Exception as exc:
                 try:
                     self.storage.delete_object(storage_key)
                 except Exception:
@@ -196,13 +242,18 @@ class MediaService:
                         media_id,
                         storage_key,
                     )
+                    self._enqueue_orphan_cleanup(
+                        application_id=application_id,
+                        media_id=media_id,
+                        storage_key=storage_key,
+                    )
                 logger.exception(
                     "media_upload_db_finalize_failed application_id=%s media_id=%s object_key=%s",
                     application_id,
                     media_id,
                     storage_key,
                 )
-                raise
+                raise MediaPersistenceError("Unable to finalize media metadata.") from exc
         finally:
             if staging_path and os.path.exists(staging_path):
                 try:
@@ -234,10 +285,18 @@ class MediaService:
             offset=offset,
         )
         object_keys = [r.storage_key for r in records]
-        signed_urls = self.storage.create_signed_urls(
-            object_keys,
-            expires_in=self.signed_url_ttl_seconds,
-        )
+        try:
+            signed_urls = self.storage.create_signed_urls(
+                object_keys,
+                expires_in=self.signed_url_ttl_seconds,
+            )
+        except Exception as exc:
+            logger.exception(
+                "media_sign_urls_failed application_id=%s count=%d",
+                application_id,
+                len(object_keys),
+            )
+            raise MediaStorageError("Unable to generate signed media URLs.") from exc
 
         items: list[MediaSignedUrlResponse] = []
         for record in records:
@@ -265,7 +324,21 @@ class MediaService:
         if record is None:
             raise MediaNotFoundError("Media record not found.")
 
-        self.storage.delete_object(record.storage_key)
+        try:
+            self.storage.delete_object(record.storage_key)
+        except Exception as exc:
+            logger.exception(
+                "media_delete_storage_failed application_id=%s media_id=%s object_key=%s",
+                application_id,
+                media_id,
+                record.storage_key,
+            )
+            self._enqueue_orphan_cleanup(
+                application_id=application_id,
+                media_id=media_id,
+                storage_key=record.storage_key,
+            )
+            raise MediaStorageError("Unable to delete media object; cleanup queued.") from exc
         self.repository.mark_deleted(record)
         logger.info(
             "media_delete_succeeded application_id=%s media_id=%s object_key=%s bytes=%d outcome=deleted",

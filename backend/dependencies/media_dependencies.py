@@ -10,6 +10,7 @@ from config.config import settings
 from database.database import get_supabase
 from database.session import get_db
 from repositories.application_repository import ApplicationRepository
+from repositories.job_repository import BackgroundJobRepository
 from repositories.media_repository import MediaRepository
 from services.media_service import MediaService
 from services.media_storage import MediaStorageProtocol, SupabaseMediaStorage
@@ -117,9 +118,14 @@ def get_media_storage(
     )
 
 
+def get_media_job_repository(db: Session = Depends(get_db)) -> BackgroundJobRepository:
+    return BackgroundJobRepository(db)
+
+
 def get_media_service(
     repository: MediaRepository = Depends(get_media_repository),
     storage: MediaStorageProtocol = Depends(get_media_storage),
+    job_repository: BackgroundJobRepository = Depends(get_media_job_repository),
 ) -> MediaService:
     return MediaService(
         repository=repository,
@@ -127,4 +133,5 @@ def get_media_service(
         max_photo_bytes=settings.media_max_photo_bytes,
         max_video_bytes=settings.media_max_video_bytes,
         signed_url_ttl_seconds=settings.media_signed_url_ttl_seconds,
+        job_repository=job_repository,
     )
