@@ -33,5 +33,12 @@ class Settings(BaseSettings):
     moncash_webhook_secret: str | None = None
     moncash_timeout_seconds: float = 15.0
 
+    # HaitiPay / LajanCash (unverified external portal; disabled until configured).
+    haitipay_api_base_url: str | None = None
+    haitipay_api_key: str | None = None
+    haitipay_mode: str = "sandbox"
+    haitipay_webhook_secret: str | None = None
+    haitipay_timeout_seconds: float = 15.0
+
 
 settings = Settings()

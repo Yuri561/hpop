@@ -27,3 +27,7 @@ def validate_startup_settings(cfg: Settings) -> None:
         raise StartupConfigError("MONCASH_MODE must be 'sandbox' or 'live'.")
     if cfg.moncash_timeout_seconds <= 0:
         raise StartupConfigError("MONCASH_TIMEOUT_SECONDS must be positive.")
+    if cfg.haitipay_mode not in {"sandbox", "live"}:
+        raise StartupConfigError("HAITIPAY_MODE must be 'sandbox' or 'live'.")
+    if cfg.haitipay_timeout_seconds <= 0:
+        raise StartupConfigError("HAITIPAY_TIMEOUT_SECONDS must be positive.")
