@@ -33,6 +33,7 @@ export function getAgeGroup(age: number) {
 export const payments = {
   natcash: { label: 'NatCash', number: '', holder: '' },
   moncash: { label: 'MonCash', number: '', holder: '' },
+  lajancash: { label: 'LajanCash (HaitiPay)', number: '', holder: '' },
 } as const;
 
 export type PaymentMethod = keyof typeof payments;

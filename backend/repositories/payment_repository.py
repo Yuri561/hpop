@@ -2,6 +2,7 @@ from datetime import datetime, timezone
 from uuid import UUID
 
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from enums.payment_enums import PaymentProviderName, PaymentStatus
@@ -39,7 +40,11 @@ class PaymentRepository:
             redirect_url=redirect_url,
         )
         self.db.add(record)
-        self.db.commit()
+        try:
+            self.db.commit()
+        except IntegrityError:
+            self.db.rollback()
+            raise
         self.db.refresh(record)
         return record
 
@@ -85,7 +90,11 @@ class PaymentRepository:
     def set_redirect_url(self, record: Payment, redirect_url: str) -> Payment:
         record.redirect_url = redirect_url
         record.updated_at = datetime.now(timezone.utc)
-        self.db.commit()
+        try:
+            self.db.commit()
+        except IntegrityError:
+            self.db.rollback()
+            raise
         self.db.refresh(record)
         return record
 
@@ -103,6 +112,10 @@ class PaymentRepository:
         if paid_at is not None:
             record.paid_at = paid_at
         record.updated_at = datetime.now(timezone.utc)
-        self.db.commit()
+        try:
+            self.db.commit()
+        except IntegrityError:
+            self.db.rollback()
+            raise
         self.db.refresh(record)
         return record

@@ -15,6 +15,14 @@ import { talentCategories } from '../../data/site';
 import { competition, getAgeGroup, payments } from '../../data/competition';
 import type { PaymentMethod } from '../../data/competition';
 import { PaymentInstructions } from '../competition/PaymentInstructions';
+import {
+  createCandidate,
+  getAccessToken,
+  initializePayment,
+  isApiConfigured,
+  uploadApplicationMedia,
+} from '../../services/api';
+import type { TalentCategory } from '../../types';
 
 type Candidate = {
   fullName: string;
@@ -74,7 +82,13 @@ export function AuditionForm() {
   const [receipt, setReceipt] = useState<File | null>(null);
   const [photoPreview, setPhotoPreview] = useState<string | null>(null);
   const [error, setError] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [applicationId, setApplicationId] = useState('');
+  const [createdCandidateId, setCreatedCandidateId] = useState<string | null>(null);
+  const [paymentRedirectUrl, setPaymentRedirectUrl] = useState<string | null>(null);
   const [completed, setCompleted] = useState(false);
+
+  const apiLive = isApiConfigured && Boolean(getAccessToken());
 
   const age = Number(candidate.age);
   const group = candidate.age ? getAgeGroup(age) : undefined;
@@ -167,7 +181,7 @@ export function AuditionForm() {
     return '';
   }
 
-  function next(event: FormEvent<HTMLFormElement>) {
+  async function next(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const message = validate();
 
@@ -177,6 +191,45 @@ export function AuditionForm() {
     }
 
     setError('');
+    if (apiLive) {
+      setSubmitting(true);
+      try {
+        if (step === 0 && !createdCandidateId) {
+          const created = await createCandidate({
+            full_name: candidate.fullName.trim(),
+            age,
+            gender: candidate.sex || null,
+            city_commune: candidate.city.trim(),
+            talent_category: candidate.category as TalentCategory,
+            height_cm: candidate.height ? Number(candidate.height) : null,
+            weight_kg: candidate.weight ? Number(candidate.weight) : null,
+            talent_description: candidate.introduction.trim() || 'Talented H-POP applicant',
+          });
+          setCreatedCandidateId(created.id);
+        }
+
+        if (step === 1 && applicationId.trim() && photo && video) {
+          await uploadApplicationMedia(applicationId.trim(), 'photo', photo);
+          await uploadApplicationMedia(applicationId.trim(), 'audition_video', video);
+        }
+
+        if (
+          step === 3 &&
+          applicationId.trim() &&
+          (candidate.paymentMethod === 'moncash' || candidate.paymentMethod === 'lajancash')
+        ) {
+          const payment = await initializePayment(applicationId.trim(), candidate.paymentMethod);
+          setPaymentRedirectUrl(payment.redirect_url);
+        }
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Unable to reach backend API.');
+        setSubmitting(false);
+        return;
+      } finally {
+        setSubmitting(false);
+      }
+    }
+
     if (step === steps.length - 1) {
       setCompleted(true);
     } else {
@@ -190,6 +243,8 @@ export function AuditionForm() {
     setVideo(null);
     setReceipt(null);
     setStep(0);
+    setCreatedCandidateId(null);
+    setPaymentRedirectUrl(null);
     setCompleted(false);
     setError('');
   }
@@ -298,6 +353,11 @@ export function AuditionForm() {
             </label>
           </div>
           <div className="notice"><LockKeyhole size={20}/><span>Pa montre adrès lakay, lekòl, dokiman idantite oswa lòt enfòmasyon prive nan foto/videyo yo.</span></div>
+          {apiLive && (
+            <label className="contact-field" style={{ marginTop: '1rem' }}>ID aplikasyon (opsyonèl pou upload dirèk)
+              <input value={applicationId} onChange={(event) => setApplicationId(event.target.value)} placeholder="UUID hpop.applications"/>
+            </label>
+          )}
         </div>
       )}
 
@@ -361,6 +421,22 @@ export function AuditionForm() {
                 <span><UploadCloud size={16}/> Chwazi screenshot</span>
               </label>
             </div>
+          ) : apiLive && applicationId.trim() ? (
+            <div className="form-grid payment-form-fields">
+              <label>Metòd peman sou entènèt
+                <select value={candidate.paymentMethod} onChange={(event) => setValue('paymentMethod', event.target.value as PaymentMethod | '')}>
+                  <option value="">Chwazi yon metòd</option>
+                  <option value="moncash">MonCash</option>
+                  <option value="lajancash">LajanCash (HaitiPay)</option>
+                </select>
+              </label>
+              {paymentRedirectUrl && (
+                <div className="notice full-field">
+                  <ShieldCheck size={20}/>
+                  <span>Lyen peman kreye: <a href={paymentRedirectUrl} target="_blank" rel="noreferrer">Kontinye sou pòtay peman an</a></span>
+                </div>
+              )}
+            </div>
           ) : (
             <div className="demo-no-payment">
               <strong>Demo: peman pa aktive.</strong>
@@ -399,8 +475,8 @@ export function AuditionForm() {
         ) : (
           <span className="private-label"><LockKeyhole size={16}/> Demo prive</span>
         )}
-        <button className="button button-primary" type="submit">
-          {step === 4 ? 'Fini demonstrasyon an' : 'Kontinye'} <ArrowRight size={18}/>
+        <button className="button button-primary" type="submit" disabled={submitting}>
+          {submitting ? 'Ap voye...' : step === 4 ? (apiLive ? 'Soumèt' : 'Fini demonstrasyon an') : 'Kontinye'} <ArrowRight size={18}/>
         </button>
       </div>
     </form>
