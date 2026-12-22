@@ -1,6 +1,5 @@
-from pydantic import BaseModel, ConfigDict 
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from datetime import datetime
-from pydantic import Field
 from uuid import UUID
 from enums.enums import TalentCategory
 
@@ -19,7 +18,16 @@ class CandidateResponse(CandidateCreate):
     created_at : datetime
     model_config = ConfigDict(from_attributes=True)
     
+_NON_NULLABLE_UPDATE_FIELDS = (
+    "full_name",
+    "city_commune",
+    "talent_category",
+    "talent_description",
+)
+
+
 class CandidateUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     full_name: str | None = Field(
         default=None,
@@ -36,4 +44,11 @@ class CandidateUpdate(BaseModel):
     height_cm: int | None = None
     weight_kg: float | None = None
     talent_description: str | None = None
+
+    @model_validator(mode="after")
+    def reject_explicit_null_on_required_fields(self) -> "CandidateUpdate":
+        for field_name in _NON_NULLABLE_UPDATE_FIELDS:
+            if field_name in self.model_fields_set and getattr(self, field_name) is None:
+                raise ValueError(f"{field_name} cannot be null.")
+        return self
     

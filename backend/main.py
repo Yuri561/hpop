@@ -1,12 +1,29 @@
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
-from routers import candidates_routes
+
+from config.config import settings
+from routers import candidates_routes, media, payments
+from start.env_guards import validate_startup_settings
+from start.observability import RequestIDMiddleware
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    validate_startup_settings(settings)
+    yield
+
+
 app = FastAPI(
     title="H-POP API",
     description="Backend API for Haitian Pop & Entertainment",
     version="0.1.0",
     docs_url="/docs",
-    redoc_url="/redoc"
+    redoc_url="/redoc",
+    lifespan=lifespan,
 )
+
+app.add_middleware(RequestIDMiddleware)
 
 
 # ==========================================================
@@ -22,10 +39,6 @@ def root():
     }
 
 
-
-
-
-
 # ==========================================================
 # HEALTH CHECK
 # ==========================================================
@@ -38,14 +51,12 @@ def health_check():
     }
 
 
-
 app.include_router(candidates_routes.router)
+app.include_router(media.router)
+app.include_router(payments.router)
 
 # ==========================================================
 # ROUTERS - TO BE IMPLEMENTED
 # ==========================================================
 
-# app.include_router(candidates.router) ##added already YP
-# app.include_router(payments.router)
-# app.include_router(media.router)
 # app.include_router(auth.router)

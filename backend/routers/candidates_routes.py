@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 from uuid import UUID
 
 from schemas.candidate_schema import (
@@ -56,12 +56,12 @@ def update_candidate(candidate_id: UUID, candidate_update: CandidateUpdate, serv
 
     return result
 
-@router.delete("/{candidate_id}", status_code=status.HTTP_200_OK)
-def delete_candidate(candidate_id: UUID, service: CandidateService = Depends(get_candidate_service)):
+@router.delete("/{candidate_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_candidate(candidate_id: UUID, service: CandidateService = Depends(get_candidate_service)) -> Response:
     deleted = service.delete_candidate(candidate_id)
     if not deleted:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Candidate not found"
         )
-    return deleted
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
