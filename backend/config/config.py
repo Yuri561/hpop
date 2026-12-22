@@ -15,6 +15,10 @@ class Settings(BaseSettings):
     supabase_key: str
     database_url: str | None = None
     database_schema: str = "hpop"
+    media_bucket_name: str = "hpop-candidate-media-private"
+    media_signed_url_ttl_seconds: int = 120
+    media_max_photo_bytes: int = 8 * 1024 * 1024
+    media_max_video_bytes: int = 80 * 1024 * 1024
 
 
 settings = Settings()
