@@ -2,13 +2,16 @@ from datetime import datetime, timezone
 import hashlib
 import hmac
 import json
+import time
 from types import SimpleNamespace
 import unittest
 from uuid import UUID, uuid4
 
 from fastapi.testclient import TestClient
 import httpx
+from sqlalchemy.exc import IntegrityError
 
+from config.config import Settings
 from dependencies.media_dependencies import (
     AuthPrincipal,
     get_application_repository,
@@ -18,12 +21,18 @@ from dependencies.payment_dependencies import get_payment_service
 from enums.payment_enums import PaymentProviderName, PaymentStatus
 from main import app
 from providers.moncash_provider import MonCashProvider
-from providers.payment_provider import PaymentInitResult, PaymentVerificationResult
+from providers.payment_provider import (
+    PaymentInitResult,
+    PaymentProviderConfigError,
+    PaymentVerificationResult,
+)
+from providers.provider_registry import PaymentProviderRegistry
 from services.payment_service import (
     PaymentService,
     PaymentValidationError,
     compute_registration_fee_htg,
 )
+from start.env_guards import StartupConfigError, validate_startup_settings
 
 
 class FakeApplicationRepository:
@@ -256,10 +265,17 @@ class PaymentAPITestCase(unittest.TestCase):
     def tearDown(self):
         app.dependency_overrides.clear()
 
-    def _sign(self, body: bytes) -> str:
-        return hmac.new(
-            self.webhook_secret.encode("utf-8"), body, hashlib.sha256
+    def _signed_headers(self, body: bytes, *, timestamp: int | None = None) -> dict[str, str]:
+        ts = str(int(time.time()) if timestamp is None else timestamp)
+        signed_payload = f"{ts}.".encode("utf-8") + body
+        sig = hmac.new(
+            self.webhook_secret.encode("utf-8"), signed_payload, hashlib.sha256
         ).hexdigest()
+        return {
+            "Content-Type": "application/json",
+            "X-Webhook-Timestamp": ts,
+            "X-Webhook-Signature": sig,
+        }
 
     def test_unauthenticated_returns_401(self):
         app.dependency_overrides.pop(get_current_principal, None)
@@ -334,10 +350,28 @@ class PaymentAPITestCase(unittest.TestCase):
         bad_sig = self.client.post(
             "/api/v1/payments/webhook",
             content=raw_payload,
-            headers={"Content-Type": "application/json", "X-Webhook-Signature": "bad"},
+            headers={
+                "Content-Type": "application/json",
+                "X-Webhook-Timestamp": str(int(time.time())),
+                "X-Webhook-Signature": "bad",
+            },
         )
         self.assertEqual(bad_sig.status_code, 401)
         self.assertEqual(self.provider.verify_calls, 0)
+
+        missing_ts = self.client.post(
+            "/api/v1/payments/webhook",
+            content=raw_payload,
+            headers={"Content-Type": "application/json", "X-Webhook-Signature": "bad"},
+        )
+        self.assertEqual(missing_ts.status_code, 401)
+
+        stale_ts = self.client.post(
+            "/api/v1/payments/webhook",
+            content=raw_payload,
+            headers=self._signed_headers(raw_payload, timestamp=int(time.time()) - 999),
+        )
+        self.assertEqual(stale_ts.status_code, 401)
 
         self.provider.next_verification = PaymentVerificationResult(
             provider=PaymentProviderName.MONCASH,
@@ -350,10 +384,7 @@ class PaymentAPITestCase(unittest.TestCase):
         good_sig = self.client.post(
             "/api/v1/payments/webhook",
             content=raw_payload,
-            headers={
-                "Content-Type": "application/json",
-                "X-Webhook-Signature": self._sign(raw_payload),
-            },
+            headers=self._signed_headers(raw_payload),
         )
         self.assertEqual(good_sig.status_code, 200)
         body = good_sig.json()
@@ -365,10 +396,7 @@ class PaymentAPITestCase(unittest.TestCase):
         dup = self.client.post(
             "/api/v1/payments/webhook",
             content=raw_payload,
-            headers={
-                "Content-Type": "application/json",
-                "X-Webhook-Signature": self._sign(raw_payload),
-            },
+            headers=self._signed_headers(raw_payload),
         )
         self.assertEqual(dup.status_code, 200)
         self.assertEqual(dup.json()["status"], "paid")
@@ -392,12 +420,112 @@ class PaymentAPITestCase(unittest.TestCase):
         resp = self.client.post(
             "/api/v1/payments/webhook",
             content=raw_payload,
-            headers={
-                "Content-Type": "application/json",
-                "X-Webhook-Signature": self._sign(raw_payload),
-            },
+            headers=self._signed_headers(raw_payload),
         )
         self.assertEqual(resp.status_code, 409)
+
+    def test_live_mode_requires_webhook_secret_and_credentials(self):
+        live_missing_secret = Settings(
+            _env_file=None,
+            supabase_url="https://example.supabase.co",
+            supabase_key="valid-placeholder-key",
+            moncash_mode="live",
+            moncash_client_id="cid",
+            moncash_client_secret="csec",
+            moncash_webhook_secret=None,
+        )
+        with self.assertRaises(StartupConfigError):
+            validate_startup_settings(live_missing_secret)
+
+    def test_webhook_integrity_error_returns_409(self):
+        init = self.client.post(
+            f"/api/v1/applications/{self.minor_app_id}/payments",
+            json={"provider": "moncash"},
+        ).json()
+        order_id = init["order_id"]
+
+        def raise_integrity(*_args, **_kwargs):
+            raise IntegrityError("UPDATE", {}, Exception("duplicate provider_reference"))
+
+        self.payment_repo.update_status = raise_integrity
+        self.provider.next_verification = PaymentVerificationResult(
+            provider=PaymentProviderName.MONCASH,
+            order_id=order_id,
+            provider_reference="tx-dup-ref",
+            amount_htg=250,
+            currency="HTG",
+            status=PaymentStatus.PAID,
+        )
+        raw_payload = json.dumps({"transactionId": "tx-dup-ref", "orderId": order_id}).encode()
+        resp = self.client.post(
+            "/api/v1/payments/webhook",
+            content=raw_payload,
+            headers=self._signed_headers(raw_payload),
+        )
+        self.assertEqual(resp.status_code, 409)
+
+    def test_provider_registry_routes_multiple_providers(self):
+        class FakeLajanCashProvider:
+            provider_name = PaymentProviderName.LAJANCASH
+
+            def create_payment(self, *, order_id: str, amount_htg: int) -> PaymentInitResult:
+                return PaymentInitResult(
+                    provider=self.provider_name,
+                    order_id=order_id,
+                    payment_token=f"lc-{order_id}",
+                    redirect_url=f"https://haitipay.example/checkout/lc-{order_id}",
+                )
+
+            def retrieve_by_transaction_id(self, transaction_id: str) -> PaymentVerificationResult:
+                return PaymentVerificationResult(
+                    provider=self.provider_name,
+                    order_id=None,
+                    provider_reference=transaction_id,
+                    amount_htg=250,
+                    currency="HTG",
+                    status=PaymentStatus.PAID,
+                )
+
+            def retrieve_by_order_id(self, order_id: str) -> PaymentVerificationResult:
+                return PaymentVerificationResult(
+                    provider=self.provider_name,
+                    order_id=order_id,
+                    provider_reference="lc-ref",
+                    amount_htg=250,
+                    currency="HTG",
+                    status=PaymentStatus.PAID,
+                )
+
+        registry = PaymentProviderRegistry()
+        registry.register(self.provider, webhook_secret=self.webhook_secret)
+        registry.register(FakeLajanCashProvider(), webhook_secret="lc-secret")
+        self.assertEqual(
+            set(registry.registered_names),
+            {PaymentProviderName.MONCASH, PaymentProviderName.LAJANCASH},
+        )
+        with self.assertRaises(PaymentProviderConfigError):
+            registry.get_adapter(PaymentProviderName.MANUAL)
+
+        multi_service = PaymentService(
+            repository=self.payment_repo,
+            application_repository=self.app_repo,
+            provider_registry=registry,
+        )
+        app.dependency_overrides[get_payment_service] = lambda: multi_service
+
+        mc = self.client.post(
+            f"/api/v1/applications/{self.minor_app_id}/payments",
+            json={"provider": "moncash"},
+        )
+        lc = self.client.post(
+            f"/api/v1/applications/{self.minor_app_id}/payments",
+            json={"provider": "lajancash"},
+        )
+        self.assertEqual(mc.status_code, 201)
+        self.assertEqual(lc.status_code, 201)
+        self.assertEqual(mc.json()["provider"], "moncash")
+        self.assertEqual(lc.json()["provider"], "lajancash")
+        self.assertIn("haitipay.example", lc.json()["redirect_url"])
 
     def test_list_payments_sets_no_store(self):
         self.client.post(

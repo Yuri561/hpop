@@ -2,7 +2,10 @@ from datetime import datetime, timezone
 import hashlib
 import hmac
 import logging
+import time
 from uuid import UUID, uuid4
+
+from sqlalchemy.exc import IntegrityError
 
 from enums.payment_enums import (
     ALLOWED_STATUS_TRANSITIONS,
@@ -10,6 +13,7 @@ from enums.payment_enums import (
     PaymentStatus,
 )
 from providers.payment_provider import PaymentProviderProtocol
+from providers.provider_registry import PaymentProviderRegistry
 from repositories.application_repository import ApplicationRepository
 from repositories.payment_repository import PaymentRepository
 from schemas.payment_schema import (
@@ -56,11 +60,32 @@ def compute_registration_fee_htg(
     raise PaymentValidationError(f"Candidate age {age} is outside the eligible range (12–25).")
 
 
-def verify_hmac_signature(raw_body: bytes, signature: str | None, secret: str) -> bool:
-    """Verify hex-encoded HMAC-SHA256 webhook signature using constant-time comparison."""
-    if not signature:
+def verify_webhook_signature(
+    raw_body: bytes,
+    signature: str | None,
+    timestamp_header: str | None,
+    secret: str,
+    *,
+    replay_window_seconds: int = 300,
+    now_epoch: float | None = None,
+) -> bool:
+    """Verify HMAC-SHA256 webhook signature and timestamp within replay window.
+
+    Expected signature input: ``f"{timestamp}.".encode("utf-8") + raw_body``.
+    """
+    if not signature or not timestamp_header:
         return False
-    expected = hmac.new(secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
+    try:
+        timestamp = int(timestamp_header.strip())
+    except ValueError:
+        return False
+
+    current_time = time.time() if now_epoch is None else now_epoch
+    if abs(current_time - timestamp) > replay_window_seconds:
+        return False
+
+    signed_payload = f"{timestamp}.".encode("utf-8") + raw_body
+    expected = hmac.new(secret.encode("utf-8"), signed_payload, hashlib.sha256).hexdigest()
     cleaned = signature.strip().removeprefix("sha256=")
     return hmac.compare_digest(expected, cleaned)
 
@@ -72,29 +97,43 @@ class PaymentService:
         self,
         repository: PaymentRepository,
         application_repository: ApplicationRepository,
-        provider: PaymentProviderProtocol,
+        provider: PaymentProviderProtocol | None = None,
         *,
+        provider_registry: PaymentProviderRegistry | None = None,
         fee_minor_htg: int = 250,
         fee_adult_htg: int = 500,
         webhook_secret: str | None = None,
+        webhook_replay_window_seconds: int = 300,
     ):
         self.repository = repository
         self.application_repository = application_repository
+        if provider_registry is not None:
+            self.provider_registry = provider_registry
+        else:
+            if provider is None:
+                raise ValueError("Either provider or provider_registry must be supplied.")
+            registry = PaymentProviderRegistry()
+            registry.register(provider, webhook_secret=webhook_secret)
+            self.provider_registry = registry
         self.provider = provider
         self.fee_minor_htg = fee_minor_htg
         self.fee_adult_htg = fee_adult_htg
         self.webhook_secret = webhook_secret
+        self.webhook_replay_window_seconds = webhook_replay_window_seconds
+
+    def _resolve_provider(self, provider_name: PaymentProviderName) -> PaymentProviderProtocol:
+        return self.provider_registry.get_adapter(provider_name)
+
+    def _resolve_webhook_secret(self, provider_name: PaymentProviderName) -> str | None:
+        return self.provider_registry.get_webhook_secret(provider_name)
 
     def initialize_payment(
         self,
         application_id: UUID,
         request: PaymentCreateRequest,
     ) -> PaymentResponse:
-        """Create an idempotent MonCash payment for the verified candidate's fee."""
-        if request.provider != self.provider.provider_name:
-            raise PaymentValidationError(
-                f"Provider '{request.provider.value}' is not enabled on this endpoint yet."
-            )
+        """Create an idempotent payment using the requested registered provider."""
+        adapter = self._resolve_provider(request.provider)
 
         if request.idempotency_key:
             existing = self.repository.get_by_idempotency_key(request.idempotency_key)
@@ -118,19 +157,30 @@ class PaymentService:
         order_id = f"hpop-{payment_id.hex}"
         idempotency_key = request.idempotency_key or order_id
 
-        record = self.repository.create(
-            payment_id=payment_id,
-            application_id=application_id,
-            provider=self.provider.provider_name,
-            order_id=order_id,
-            idempotency_key=idempotency_key,
-            amount=amount_htg,
-            currency="HTG",
-            status=PaymentStatus.PENDING,
-        )
+        try:
+            record = self.repository.create(
+                payment_id=payment_id,
+                application_id=application_id,
+                provider=adapter.provider_name,
+                order_id=order_id,
+                idempotency_key=idempotency_key,
+                amount=amount_htg,
+                currency="HTG",
+                status=PaymentStatus.PENDING,
+            )
+        except IntegrityError as exc:
+            # Handle concurrent duplicate create racing on unique idempotency_key.
+            existing = self.repository.get_by_idempotency_key(idempotency_key)
+            if existing is not None:
+                if existing.application_id != application_id:
+                    raise PaymentConflictError(
+                        "Idempotency key is already bound to a different application."
+                    ) from exc
+                return PaymentResponse.model_validate(existing)
+            raise PaymentConflictError("Payment conflict while creating record.") from exc
 
         try:
-            init_result = self.provider.create_payment(
+            init_result = adapter.create_payment(
                 order_id=order_id,
                 amount_htg=amount_htg,
             )
@@ -142,7 +192,7 @@ class PaymentService:
                 application_id,
                 payment_id,
                 order_id,
-                self.provider.provider_name.value,
+                adapter.provider_name.value,
             )
             raise
 
@@ -152,7 +202,7 @@ class PaymentService:
             payment_id,
             order_id,
             amount_htg,
-            self.provider.provider_name.value,
+            adapter.provider_name.value,
         )
         return PaymentResponse.model_validate(record)
 
@@ -180,17 +230,19 @@ class PaymentService:
         *,
         raw_body: bytes = b"",
         signature_header: str | None = None,
+        timestamp_header: str | None = None,
     ) -> PaymentResponse:
-        """Verify payment status directly with the provider before mutating local state."""
-        if self.webhook_secret and not verify_hmac_signature(
-            raw_body, signature_header, self.webhook_secret
+        """Verify signature/timestamp (when configured) and re-query provider before mutating state."""
+        adapter = self._resolve_provider(payload.provider)
+        secret = self._resolve_webhook_secret(payload.provider)
+        if secret and not verify_webhook_signature(
+            raw_body,
+            signature_header,
+            timestamp_header,
+            secret,
+            replay_window_seconds=self.webhook_replay_window_seconds,
         ):
-            raise PaymentSignatureError("Invalid webhook signature.")
-
-        if payload.provider != self.provider.provider_name:
-            raise PaymentValidationError(
-                f"Provider '{payload.provider.value}' is not enabled on this webhook."
-            )
+            raise PaymentSignatureError("Invalid webhook signature or expired timestamp.")
 
         record = None
         if payload.order_id:
@@ -202,10 +254,10 @@ class PaymentService:
 
         # Always query the provider authoritatively — never trust webhook body status alone.
         if payload.transaction_id:
-            verification = self.provider.retrieve_by_transaction_id(payload.transaction_id)
+            verification = adapter.retrieve_by_transaction_id(payload.transaction_id)
         else:
             assert payload.order_id is not None
-            verification = self.provider.retrieve_by_order_id(payload.order_id)
+            verification = adapter.retrieve_by_order_id(payload.order_id)
 
         if record is None and verification.order_id:
             record = self.repository.get_by_order_id(verification.order_id)
@@ -248,17 +300,29 @@ class PaymentService:
             )
 
         paid_at = datetime.now(timezone.utc) if target_status == PaymentStatus.PAID else None
-        record = self.repository.update_status(
-            record,
-            status=target_status,
-            provider_reference=verification.provider_reference,
-            paid_at=paid_at,
-        )
+        try:
+            record = self.repository.update_status(
+                record,
+                status=target_status,
+                provider_reference=verification.provider_reference,
+                paid_at=paid_at,
+            )
+        except IntegrityError as exc:
+            # Handle race condition on unique (provider, provider_reference).
+            logger.warning(
+                "payment_status_integrity_conflict payment_id=%s order_id=%s provider=%s",
+                record.id,
+                record.order_id,
+                adapter.provider_name.value,
+            )
+            raise PaymentConflictError(
+                "Provider transaction reference is already associated with another payment."
+            ) from exc
         logger.info(
             "payment_status_updated payment_id=%s order_id=%s status=%s provider=%s",
             record.id,
             record.order_id,
             target_status.value,
-            self.provider.provider_name.value,
+            adapter.provider_name.value,
         )
         return PaymentResponse.model_validate(record)

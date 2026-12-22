@@ -27,7 +27,25 @@ def validate_startup_settings(cfg: Settings) -> None:
         raise StartupConfigError("MONCASH_MODE must be 'sandbox' or 'live'.")
     if cfg.moncash_timeout_seconds <= 0:
         raise StartupConfigError("MONCASH_TIMEOUT_SECONDS must be positive.")
+    if not (30 <= cfg.webhook_replay_window_seconds <= 3600):
+        raise StartupConfigError(
+            "WEBHOOK_REPLAY_WINDOW_SECONDS must be between 30 and 3600."
+        )
+    if cfg.moncash_mode == "live":
+        if not cfg.moncash_client_id or not cfg.moncash_client_secret:
+            raise StartupConfigError(
+                "MONCASH_CLIENT_ID and MONCASH_CLIENT_SECRET are required in live mode."
+            )
+        if not cfg.moncash_webhook_secret:
+            raise StartupConfigError(
+                "MONCASH_WEBHOOK_SECRET is required in live mode to prevent forged webhooks."
+            )
     if cfg.haitipay_mode not in {"sandbox", "live"}:
         raise StartupConfigError("HAITIPAY_MODE must be 'sandbox' or 'live'.")
     if cfg.haitipay_timeout_seconds <= 0:
         raise StartupConfigError("HAITIPAY_TIMEOUT_SECONDS must be positive.")
+    if cfg.haitipay_mode == "live" and cfg.haitipay_api_base_url:
+        if not cfg.haitipay_api_key or not cfg.haitipay_webhook_secret:
+            raise StartupConfigError(
+                "HAITIPAY_API_KEY and HAITIPAY_WEBHOOK_SECRET are required in live mode."
+            )

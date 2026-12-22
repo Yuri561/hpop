@@ -104,15 +104,17 @@ async def payment_webhook(
     request: Request,
     payload: PaymentWebhookRequest,
     x_webhook_signature: str | None = Header(default=None, alias="X-Webhook-Signature"),
+    x_webhook_timestamp: str | None = Header(default=None, alias="X-Webhook-Timestamp"),
     service: PaymentService = Depends(get_payment_service),
 ) -> PaymentResponse:
-    """Separate from user JWT auth: verifies signature (if configured) and re-queries provider."""
+    """Separate from user JWT auth: verifies signature/timestamp (if configured) and re-queries provider."""
     raw_body = await request.body()
     try:
         return service.verify_and_record_webhook(
             payload,
             raw_body=raw_body,
             signature_header=x_webhook_signature,
+            timestamp_header=x_webhook_timestamp,
         )
     except PaymentSignatureError as exc:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
