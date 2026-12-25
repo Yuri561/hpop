@@ -1,7 +1,9 @@
 import type { TalentCategory } from '../types';
 
 export type MediaKind = 'photo' | 'audition_video';
-export type PaymentProviderName = 'moncash' | 'lajancash' | 'manual';
+export type PaymentProviderName = 'moncash' | 'lajancash' | 'natcash' | 'manual';
+export type PaymentProofStatus = 'pending_review' | 'verified' | 'rejected';
+export type PaymentProofDecision = 'approve' | 'reject';
 
 export interface CandidatePayload {
   full_name: string;
@@ -48,6 +50,43 @@ export interface PaymentRecord {
 export interface PaymentListResponse {
   application_id: string;
   items: PaymentRecord[];
+  total: number;
+}
+
+export interface PaymentProofCandidateCard {
+  id: string;
+  payment_id: string;
+  application_id: string;
+  provider: PaymentProviderName;
+  masked_reference: string;
+  status: PaymentProofStatus;
+  rejection_reason: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PaymentProofStaffRecord {
+  id: string;
+  payment_id: string;
+  application_id: string;
+  provider: PaymentProviderName;
+  submitted_by: string;
+  transaction_reference: string;
+  content_type: string;
+  size_bytes: number;
+  sha256_checksum: string;
+  status: PaymentProofStatus;
+  signed_url: string | null;
+  expires_in_seconds: number | null;
+  reviewed_by: string | null;
+  reviewed_at: string | null;
+  rejection_reason: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PaymentProofReviewQueueResponse {
+  items: PaymentProofStaffRecord[];
   total: number;
 }
 
@@ -154,7 +193,7 @@ export function uploadApplicationMedia(
 
 export function initializePayment(
   applicationId: string,
-  provider: Exclude<PaymentProviderName, 'manual'>,
+  provider: PaymentProviderName,
   idempotencyKey?: string,
 ): Promise<PaymentRecord> {
   const body: { provider: string; idempotency_key?: string } = { provider };
@@ -173,5 +212,59 @@ export function initializePayment(
 export function listApplicationPayments(applicationId: string): Promise<PaymentListResponse> {
   return apiFetch<PaymentListResponse>(
     `/api/v1/applications/${encodeURIComponent(applicationId)}/payments`,
+  );
+}
+
+export function submitPaymentProof(
+  applicationId: string,
+  paymentId: string,
+  transactionReference: string,
+  file: File,
+): Promise<PaymentProofCandidateCard> {
+  const formData = new FormData();
+  formData.append('transaction_reference', transactionReference.trim());
+  formData.append('file', file);
+  return apiFetch<PaymentProofCandidateCard>(
+    `/api/v1/applications/${encodeURIComponent(applicationId)}/payments/${encodeURIComponent(paymentId)}/proof`,
+    {
+      method: 'POST',
+      body: formData,
+    },
+  );
+}
+
+export function getPaymentProofStatus(
+  applicationId: string,
+  paymentId: string,
+): Promise<PaymentProofCandidateCard> {
+  return apiFetch<PaymentProofCandidateCard>(
+    `/api/v1/applications/${encodeURIComponent(applicationId)}/payments/${encodeURIComponent(paymentId)}/proof`,
+  );
+}
+
+export function listPaymentProofReviewQueue(
+  statusFilter: PaymentProofStatus = 'pending_review',
+): Promise<PaymentProofReviewQueueResponse> {
+  return apiFetch<PaymentProofReviewQueueResponse>(
+    `/api/v1/payments/proofs/review-queue?status=${encodeURIComponent(statusFilter)}`,
+  );
+}
+
+export function verifyPaymentProof(
+  paymentId: string,
+  proofId: string,
+  decision: PaymentProofDecision,
+  rejectionReason?: string,
+): Promise<PaymentProofStaffRecord> {
+  const body: { decision: PaymentProofDecision; rejection_reason?: string } = { decision };
+  if (decision === 'reject' && rejectionReason) {
+    body.rejection_reason = rejectionReason.trim();
+  }
+  return apiFetch<PaymentProofStaffRecord>(
+    `/api/v1/payments/${encodeURIComponent(paymentId)}/proof/${encodeURIComponent(proofId)}/verify`,
+    {
+      method: 'POST',
+      body: JSON.stringify(body),
+    },
   );
 }

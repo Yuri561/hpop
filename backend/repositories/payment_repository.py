@@ -48,6 +48,9 @@ class PaymentRepository:
         self.db.refresh(record)
         return record
 
+    def get_by_id(self, payment_id: UUID) -> Payment | None:
+        return self.db.get(Payment, payment_id)
+
     def get_by_order_id(self, order_id: str) -> Payment | None:
         stmt = select(Payment).where(Payment.order_id == order_id)
         return self.db.execute(stmt).scalar_one_or_none()

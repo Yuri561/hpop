@@ -28,6 +28,7 @@ class Payment(Base):
             "provider IN ("
             f"'{PaymentProviderName.MONCASH.value}', "
             f"'{PaymentProviderName.LAJANCASH.value}', "
+            f"'{PaymentProviderName.NATCASH.value}', "
             f"'{PaymentProviderName.MANUAL.value}'"
             ")",
             name="valid_provider",

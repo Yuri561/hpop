@@ -224,6 +224,18 @@ class PaymentService:
                 return PaymentResponse.model_validate(existing)
             raise PaymentConflictError("Payment conflict while creating record.") from exc
 
+        # Manual / NatCash proof rails remain pending until staff verifies a receipt.
+        if request.provider in {PaymentProviderName.NATCASH, PaymentProviderName.MANUAL}:
+            logger.info(
+                "payment_initialized_manual application_id=%s payment_id=%s order_id=%s amount_htg=%d provider=%s",
+                application_id,
+                payment_id,
+                order_id,
+                amount_htg,
+                request.provider.value,
+            )
+            return PaymentResponse.model_validate(record)
+
         try:
             init_result = adapter.create_payment(
                 order_id=order_id,
