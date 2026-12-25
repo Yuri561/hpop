@@ -30,7 +30,7 @@ class Application(Base):
         UniqueConstraint(
             "candidate_id",
             "competition_year",
-            name="candidate_year",
+            name="uq_applications_candidate_year",
         ),
         Index("ix_applications_owner_id", "owner_id"),
     )

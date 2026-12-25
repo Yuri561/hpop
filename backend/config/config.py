@@ -32,6 +32,7 @@ class Settings(BaseSettings):
     moncash_gateway_base_url: str | None = None
     moncash_webhook_secret: str | None = None
     moncash_timeout_seconds: float = 15.0
+    webhook_replay_window_seconds: int = 300
 
     # HaitiPay / LajanCash (unverified external portal; disabled until configured).
     haitipay_api_base_url: str | None = None
@@ -39,6 +40,11 @@ class Settings(BaseSettings):
     haitipay_mode: str = "sandbox"
     haitipay_webhook_secret: str | None = None
     haitipay_timeout_seconds: float = 15.0
+
+    # Manual / NatCash receipt proof storage (private bucket, staff-only viewing).
+    payment_receipt_bucket_name: str = "hpop-payment-proofs-private"
+    payment_receipt_max_bytes: int = 8 * 1024 * 1024
+    payment_receipt_signed_url_ttl_seconds: int = 120
 
 
 settings = Settings()
